@@ -7,3 +7,4 @@ __pycache__/
 .env*
 *.log
 test-results/
+/src/generated.json
