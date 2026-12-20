@@ -6,7 +6,7 @@
     "dev": "node scripts/start.mjs",
     "build": "node scripts/compile.mjs && vite build",
     "test": "node scripts/demo.mjs",
-    "e2e": "node tests/browser.mjs",
+    "e2e": "node tests/browser.mjs && node tests/wallet.mjs",
     "deploy": "node scripts/deploy.mjs"
   },
   "dependencies": {
