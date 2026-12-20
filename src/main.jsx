@@ -181,9 +181,16 @@ function App() {
   }
   useEffect(() => {
     refresh();
-    const timer = setInterval(refresh, 4000);
+    const timer = setInterval(() => {
+      if (addr.current) refresh();
+    }, 4000);
     return () => clearInterval(timer);
   }, []);
+  useEffect(() => {
+    if (!note || modal) return;
+    const timer = setTimeout(() => tell(null), 4500);
+    return () => clearTimeout(timer);
+  }, [note, modal]);
   async function run(fn, j, args = [], value = 0n) {
     if (busy) return;
     lock(true);
@@ -423,7 +430,7 @@ function App() {
                         </strong>
                       </div>
                       <div className="line">
-                        今日已用{" "}
+                        今日已用 · 余 {fmt(x.left)}
                         <b>
                           {fmt(x.spent)} / {fmt(x.daily)} mETH
                         </b>
