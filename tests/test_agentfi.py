@@ -5,10 +5,11 @@ import pytest
 @pytest.fixture
 def vault():
     with boa.env.anchor():
-        v = boa.load("contracts/AgentFi.vy")
         b, c, d, e = [boa.env.generate_address() for _ in range(4)]
-        boa.env.set_balance(v.owner(), 1000)
-        v.deposit(value=100)
+        token = boa.load("contracts/MockUSDC.vy", boa.env.eoa)
+        v = boa.load("contracts/AgentFi.vy", token.address, boa.env.eoa,b,c,d,e)
+        token.approve(v.address,100)
+        v.deposit(100)
         for agent, dest, budget, cap, daily in [(b,d,60,20,30),(c,e,30,10,20)]:
             v.configure(agent, cap, daily)
             v.set_allowed(agent, dest, True)
@@ -19,8 +20,8 @@ def vault():
 def state(v,b,c,d,e):
     agents = [v.agent_status(x) for x in (b,c)]
     assert sum(x[1] for x in agents) == v.total_reserved()
-    assert v.available() + v.total_reserved() == boa.env.get_balance(v.address)
-    return (agents, v.available(), [boa.env.get_balance(x) for x in (d,e)],
+    assert v.available() + v.total_reserved() == boa.env.lookup_contract(v.token()).balanceOf(v.address)
+    return (agents, v.available(), [boa.env.lookup_contract(v.token()).balanceOf(x) for x in (d,e)],
             [v.allowed(x,y) for x in (b,c) for y in (d,e)])
 
 
@@ -53,13 +54,14 @@ def test_exact(vault):
     v,b,c,d,e = vault
     v.withdraw(10)
     assert v.available() == 0
-    v.deposit(value=10)
+    boa.env.lookup_contract(v.token()).approve(v.address,10)
+    v.deposit(10)
     v.allocate(b,10)
     assert v.available() == 0
     with boa.env.prank(c):
         v.spend(e,5)
     assert v.agent_status(b)[4] == 0
-    assert boa.env.get_balance(e) == 5
+    assert boa.env.lookup_contract(v.token()).balanceOf(e) == 5
     state(*vault)
 
 
@@ -75,7 +77,7 @@ def test_day(vault):
         boa.env.time_travel(seconds=86400)
         assert v.agent_status(b)[1:] == (30,20,30,0,30)
         v.spend(d,1)
-    assert boa.env.get_balance(d) == 31
+    assert boa.env.lookup_contract(v.token()).balanceOf(d) == 31
     state(*vault)
 
 
@@ -102,12 +104,42 @@ def test_controls(vault):
     state(*vault)
 
 
-def test_rejected_transfer(vault):
+def test_deposit_and_withdraw(vault):
     v,b,c,d,e = vault
-    receiver = boa.loads("@external\n@payable\ndef __default__():\n    raise 'declined'")
-    v.set_allowed(b,receiver.address,True)
+    token = boa.env.lookup_contract(v.token())
+    assert token.decimals() == 6
+    assert token.allowance(v.owner(),v.address) == 0
     before = state(*vault)
-    with boa.env.prank(b), boa.reverts():
-        v.spend(receiver.address,1)
+    with boa.reverts("approval required"):
+        v.deposit(1)
+    with boa.env.prank(b), boa.reverts("owner only"):
+        v.deposit(1)
     assert before == state(*vault)
-    assert boa.env.get_balance(receiver.address) == 0
+    start = token.balanceOf(v.owner())
+    token.approve(v.address,1234567)
+    v.deposit(1234567)
+    assert token.balanceOf(v.owner()) == start-1234567
+    v.withdraw(1234567)
+    assert token.balanceOf(v.owner()) == start
+    assert before == state(*vault)
+
+
+def test_rejected_transfer(vault):
+    _,b,c,d,e = vault
+    token = boa.loads("""
+@external
+@view
+def balanceOf(holder: address) -> uint256:
+    return 10
+@external
+def transfer(to: address, amount: uint256) -> bool:
+    return False
+""")
+    v = boa.load("contracts/AgentFi.vy", token.address, boa.env.eoa,b,c,d,e)
+    v.allocate(b,5)
+    before = state(v,b,c,d,e)
+    with boa.env.prank(b), boa.reverts("transfer failed"):
+        v.spend(d,1)
+    with boa.reverts("transfer failed"):
+        v.withdraw(1)
+    assert before == state(v,b,c,d,e)

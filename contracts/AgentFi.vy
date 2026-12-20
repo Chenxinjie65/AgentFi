@@ -1,5 +1,7 @@
 #pragma version ==0.4.3
 
+from ethereum.ercs import IERC20
+
 struct Policy:
     enabled: bool
     remaining: uint256
@@ -37,14 +39,24 @@ event Funding:
     deposited: bool
     amount: uint256
 
+token: public(immutable(IERC20))
 owner: public(immutable(address))
 total_reserved: public(uint256)
 agents: HashMap[address, Policy]
 allowed: public(HashMap[address, HashMap[address, bool]])
 
 @deploy
-def __init__():
-    owner = msg.sender
+def __init__(asset: address, admin: address, coding: address, research: address, api: address, data: address):
+    assert asset.is_contract and admin != empty(address)
+    assert coding != research and admin != coding and admin != research
+    assert coding != empty(address) and research != empty(address)
+    assert api != empty(address) and data != empty(address)
+    token = IERC20(asset)
+    owner = admin
+    self.agents[coding] = Policy(enabled=True, remaining=0, per_tx=20_000_000, daily_limit=30_000_000, day_id=0, spent=0)
+    self.agents[research] = Policy(enabled=True, remaining=0, per_tx=10_000_000, daily_limit=20_000_000, day_id=0, spent=0)
+    self.allowed[coding][api] = True
+    self.allowed[research][data] = True
 
 @internal
 @view
@@ -53,16 +65,17 @@ def _admin(agent: address):
     assert self.agents[agent].per_tx > 0, "unknown agent"
 
 @external
-@payable
-def deposit():
+@nonreentrant
+def deposit(amount: uint256):
     assert msg.sender == owner, "owner only"
-    assert msg.value > 0, "zero amount"
-    log Funding(deposited=True, amount=msg.value)
+    assert amount > 0, "zero amount"
+    assert extcall token.transferFrom(owner, self, amount), "deposit failed"
+    log Funding(deposited=True, amount=amount)
 
 @external
 @view
 def available() -> uint256:
-    return self.balance - self.total_reserved
+    return (staticcall token.balanceOf(self)) - self.total_reserved
 
 @external
 def configure(agent: address, per_tx: uint256, daily_limit: uint256):
@@ -92,7 +105,7 @@ def set_allowed(agent: address, recipient: address, permitted: bool):
 def allocate(agent: address, amount: uint256):
     self._admin(agent)
     assert amount > 0, "zero amount"
-    assert amount <= self.balance - self.total_reserved, "insufficient available"
+    assert amount <= (staticcall token.balanceOf(self)) - self.total_reserved, "insufficient available"
     self.total_reserved += amount
     self.agents[agent].remaining += amount
     log Budget(agent=agent, added=True, amount=amount)
@@ -137,7 +150,7 @@ def spend(recipient: address, amount: uint256):
     self.agents[msg.sender].spent = spent + amount
     self.agents[msg.sender].remaining -= amount
     self.total_reserved -= amount
-    raw_call(recipient, b"", value=amount)
+    assert extcall token.transfer(recipient, amount), "transfer failed"
     log Paid(agent=msg.sender, recipient=recipient, amount=amount, day_id=day)
 
 @external
@@ -145,6 +158,6 @@ def spend(recipient: address, amount: uint256):
 def withdraw(amount: uint256):
     assert msg.sender == owner, "owner only"
     assert amount > 0, "zero amount"
-    assert amount <= self.balance - self.total_reserved, "insufficient available"
-    raw_call(owner, b"", value=amount)
+    assert amount <= (staticcall token.balanceOf(self)) - self.total_reserved, "insufficient available"
+    assert extcall token.transfer(owner, amount), "transfer failed"
     log Funding(deposited=False, amount=amount)
