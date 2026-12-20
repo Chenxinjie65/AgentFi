@@ -4,13 +4,14 @@ import {
   deploy,
   snapshot,
   action,
-  client,
+  tokenBalance,
   fmt,
   units as u,
 } from "../src/chain.mjs";
 const [a, b, c, d, e] = await accounts();
 const address = await deploy();
-const funds = (who) => client.getBalance({ address: who });
+const { token } = await snapshot(address);
+const funds = (who) => tokenBalance(token, who);
 const initial = [await funds(d), await funds(e)];
 async function check(expected) {
   const s = await snapshot(address);
