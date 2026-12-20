@@ -47,11 +47,6 @@ const check = async (...row) => {
       String(row[i]),
     );
 };
-const money = async (label, n, ctx) => {
-  await click(label, ctx);
-  await dialog.locator("input").fill(String(n));
-  await confirm(label + "资金");
-};
 try {
   await p.goto("http://127.0.0.1:5173");
   if (recording) {
@@ -93,10 +88,6 @@ try {
     await p.reload();
     await check(70, 60, 0);
     console.log("PASS browser demo + refresh");
-    await money("存入", "2.5");
-    await check(72.5, 60, 0);
-    await money("提取", "2.5");
-    await check(70, 60, 0);
     await click("编程助手额度设置");
     await dialog.locator("[name=daily]").fill("40");
     await confirm("额度设置");
@@ -123,7 +114,7 @@ try {
     await check(90, 50, 30);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS funding, permissions, daily limit change, resume, reset and mobile",
+      "PASS permissions, daily limit change, resume, reset and mobile",
     );
   }
 } catch (e) {

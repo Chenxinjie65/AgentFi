@@ -24,12 +24,14 @@ import {
 } from "lucide-react";
 import { snapshot, action, deploy, fmt, units, explain } from "./chain.mjs";
 import "./style.css";
+import { connect } from "./wallet.mjs";
+import { personalVault } from "./chain.mjs";
 
 const names = ["编程助手", "研究助手"],
   services = ["API 服务商", "数据服务商"];
 const short = (x) => x.slice(0, 6) + "…" + x.slice(-4);
 const key = "agentfi.vault." + (import.meta.env.VITE_SESSION || "build");
-const initial = localStorage.getItem(key) || import.meta.env.VITE_VAULT;
+
 const labels = {
   allocate: "追加预算",
   reclaim: "回收预算",
@@ -152,6 +154,50 @@ function Modal({ close, children }) {
   );
 }
 function App() {
+  const [wallet, setWallet] = useState(null);
+  const [disconnected, notify] = useState("");
+  useEffect(() => {
+    if (!wallet) return;
+    const stop = () => {
+      setWallet(null);
+      notify("钱包账户或网络已变化，已返回演示金库，请重新连接。");
+    };
+    const events = ["accountsChanged", "chainChanged", "disconnect"];
+    events.forEach((e) => wallet.provider.on(e, stop));
+    return () => events.forEach((e) => wallet.provider.removeListener(e, stop));
+  }, [wallet]);
+  return (
+    <Dashboard
+      key={wallet?.account || "demo"}
+      wallet={wallet}
+      change={(w) => {
+        notify("");
+        setWallet(w);
+      }}
+      disconnected={disconnected}
+    />
+  );
+}
+function Dashboard({ wallet, change, disconnected }) {
+  const [step, progress] = useState("");
+  const initial =
+    wallet?.address || localStorage.getItem(key) || import.meta.env.VITE_VAULT;
+  async function link(intent) {
+    lock(true);
+    tell(null);
+    try {
+      const w = await connect();
+      const storageKey = key + "." + w.account;
+      const address = await personalVault(w, localStorage.getItem(storageKey));
+      localStorage.setItem(storageKey, address);
+      change({ ...w, address, intent });
+    } catch (e) {
+      tell({ bad: true, text: explain(e) });
+    } finally {
+      lock(false);
+    }
+  }
+
   const [s, set] = useState(null),
     [error, fail] = useState(""),
     [busy, lock] = useState(false),
@@ -159,7 +205,9 @@ function App() {
   const [i, pick] = useState(0),
     [to, target] = useState(0),
     [amt, amount] = useState("10"),
-    [modal, show] = useState(null);
+    [modal, show] = useState(
+      wallet?.intent ? { fn: wallet.intent, j: 0 } : null,
+    );
   const [rejected, record] = useState([]),
     [history, tab] = useState(false);
   const addr = useRef(initial),
@@ -168,11 +216,11 @@ function App() {
     const id = ++seq.current;
     try {
       if (!addr.current) addr.current = await deploy();
-      const data = await snapshot(addr.current);
+      const data = await snapshot(addr.current, wallet?.account);
       if (seq.current === id) {
         set(data);
         fail("");
-        localStorage.setItem(key, addr.current);
+        if (!wallet) localStorage.setItem(key, addr.current);
       }
     } catch (e) {
       if (seq.current === id)
@@ -191,7 +239,7 @@ function App() {
     const timer = setTimeout(() => tell(null), 4500);
     return () => clearTimeout(timer);
   }, [note, modal]);
-  async function run(fn, j, args = [], value = 0n) {
+  async function run(fn, j, args = []) {
     if (busy) return;
     lock(true);
     tell(null);
@@ -205,13 +253,20 @@ function App() {
         tab(false);
       } else {
         const who = fn === "spend" ? s.agents[j].who : s.ids[0];
-        await action(s.address, who, fn, args, value);
+        await action(
+          s.address,
+          who,
+          fn,
+          args,
+          fn === "spend" ? null : wallet,
+          wallet && fn !== "spend" ? progress : undefined,
+        );
       }
       show(null);
       tell({
         text:
           fn === "spend"
-            ? "付款成功 · " + fmt(args[1]) + " mETH"
+            ? "付款成功 · " + fmt(args[1]) + " USDC"
             : (labels[fn] || "支付状态") + "已更新",
       });
     } catch (e) {
@@ -233,6 +288,7 @@ function App() {
           ].slice(0, 50),
         );
     } finally {
+      progress("");
       await refresh();
       lock(false);
     }
@@ -259,8 +315,11 @@ function App() {
         <h1>AgentFi</h1>
         {error || "正在连接本地金库…"}
         {error && (
-          <button disabled={busy} onClick={() => run("reset")}>
-            重新部署
+          <button
+            disabled={busy}
+            onClick={() => (wallet ? change(null) : run("reset"))}
+          >
+            {wallet ? "返回演示" : "重新部署"}
           </button>
         )}
         {notice}
@@ -298,7 +357,7 @@ function App() {
           data.get("decision") === "yes",
         ]);
       const n = units(data.get("number"));
-      if (fn === "deposit") return run(fn, j, [], n);
+      if (fn === "deposit") return run(fn, j, [n]);
       return run(fn, j, fn === "withdraw" ? [n] : [current.who, n]);
     } catch (e) {
       tell({ bad: true, text: explain(e) });
@@ -337,17 +396,29 @@ function App() {
             <i />
             {error ? "连接中断" : "Anvil 本地链"}
           </span>
+          {!wallet && (
+            <button
+              className="outline"
+              disabled={busy}
+              onClick={() => open("reset")}
+            >
+              <RotateCcw />
+              重新部署
+            </button>
+          )}
           <button
-            className="outline"
+            className="wallet"
+            title={wallet?.account || "MetaMask"}
             disabled={busy}
-            onClick={() => open("reset")}
+            onClick={() => (wallet ? change(null) : link())}
           >
-            <RotateCcw />
-            重新部署
+            <Wallet />
+            {wallet ? "断开钱包" : busy ? "处理中…" : "连接钱包"}
           </button>
         </div>
       </header>
       <main className="wrap">
+        {disconnected && <p className="bad">{disconnected}</p>}
         {error && <p className="bad">{error} 数据可能已过期。</p>}
         <div className="heading">
           <h1>{history ? "活动记录" : "金库概览"}</h1>
@@ -366,6 +437,34 @@ function App() {
             合约 {short(s.address)} <Copy />
           </button>
         </div>
+        <div className="mode">
+          {wallet ? (
+            <>
+              <b>MetaMask · {short(wallet.account)}</b>
+              <span>
+                钱包余额{" "}
+                <strong data-testid="wallet">{fmt(s.walletBalance)}</strong>{" "}
+                测试 USDC
+              </span>
+              <button
+                title={s.token}
+                onClick={() =>
+                  navigator.clipboard
+                    .writeText(s.token)
+                    .then(() => tell({ text: "代币地址已复制" }))
+                    .catch(() => tell({ text: s.token }))
+                }
+              >
+                代币 {short(s.token)} <Copy />
+              </button>
+            </>
+          ) : (
+            <>
+              <b>演示金库 · 测试 USDC</b>
+              <span>连接 MetaMask 进入个人金库，存取需钱包签名。</span>
+            </>
+          )}
+        </div>
         {!history && (
           <>
             <section className="hero">
@@ -375,14 +474,20 @@ function App() {
                   <Wallet />
                   金库总余额
                 </div>
-                <strong data-testid="balance">{fmt(s.balance)}</strong> mETH
+                <strong data-testid="balance">{fmt(s.balance)}</strong> USDC
               </div>
               <div className="funds">
-                <button disabled={busy} onClick={() => open("deposit")}>
+                <button
+                  disabled={busy}
+                  onClick={() => (wallet ? open("deposit") : link("deposit"))}
+                >
                   <Plus />
                   存入
                 </button>
-                <button disabled={busy} onClick={() => open("withdraw")}>
+                <button
+                  disabled={busy}
+                  onClick={() => (wallet ? open("withdraw") : link("withdraw"))}
+                >
                   <ArrowUpRight />
                   提取
                 </button>
@@ -396,7 +501,7 @@ function App() {
                   <div key={n}>
                     {n}
                     <b>
-                      {fmt(v)} <small>mETH</small>
+                      {fmt(v)} <small>USDC</small>
                     </b>
                   </div>
                 ))}
@@ -426,13 +531,13 @@ function App() {
                       <div className="budget">
                         剩余任务预算
                         <strong data-testid={"budget" + k}>
-                          {fmt(x.budget)} <small>mETH</small>
+                          {fmt(x.budget)} <small>USDC</small>
                         </strong>
                       </div>
                       <div className="line">
                         今日已用 · 余 {fmt(x.left)}
                         <b>
-                          {fmt(x.spent)} / {fmt(x.daily)} mETH
+                          {fmt(x.spent)} / {fmt(x.daily)} USDC
                         </b>
                       </div>
                       <progress
@@ -441,7 +546,7 @@ function App() {
                         value={Number((x.spent * 100n) / x.daily)}
                       />
                       <div className="line">
-                        单笔上限 <b>{fmt(x.cap)} mETH</b>
+                        单笔上限 <b>{fmt(x.cap)} USDC</b>
                       </div>
                       <button
                         className="line permission"
@@ -544,11 +649,11 @@ function App() {
                             tell(null);
                           }}
                         />
-                        <span>mETH</span>
+                        <span>USDC</span>
                       </div>
                     </label>
                     <div className="line limit">
-                      当前最多可付 {fmt(max)} mETH{" "}
+                      当前最多可付 {fmt(max)} USDC{" "}
                       <div>
                         {[1, 10, 21].map((n) => (
                           <button
@@ -600,7 +705,7 @@ function App() {
               <small title={r.hash}>
                 {r.detail} {r.hash && short(r.hash)}
               </small>
-              <strong>{r.amount ? fmt(r.amount) + " mETH" : "—"}</strong>
+              <strong>{r.amount ? fmt(r.amount) + " USDC" : "—"}</strong>
             </div>
           ))}
         </section>
@@ -620,15 +725,26 @@ function App() {
                   ? "金库"
                   : names[j]}
               </p>
+              {wallet && (
+                <p>
+                  {fn === "deposit"
+                    ? "钱包可用 " +
+                      fmt(s.walletBalance) +
+                      " USDC。授权不足时先确认本次金额授权，再签署存款交易。"
+                    : fn === "withdraw"
+                      ? "可提取 " + fmt(s.available) + " USDC 至当前钱包。"
+                      : "此操作由 MetaMask 签名。"}
+                </p>
+              )}
               {fn === "reset" ? (
                 <p>
-                  将切换到新的金库，重新初始化 100 mETH
+                  将切换到新的金库，重新初始化 100 USDC
                   和两名助手。旧合约仍保留在当前本地链上。
                 </p>
               ) : fn === "configure" ? (
                 <>
                   <label>
-                    单笔上限（mETH）
+                    单笔上限（USDC）
                     <input
                       name="cap"
                       required
@@ -636,7 +752,7 @@ function App() {
                     />
                   </label>
                   <label>
-                    每日限额（mETH）
+                    每日限额（USDC）
                     <input
                       name="daily"
                       required
@@ -666,7 +782,7 @@ function App() {
                 </>
               ) : (
                 <label>
-                  金额（mETH）
+                  金额（USDC）
                   <input
                     required
                     autoFocus
@@ -678,7 +794,7 @@ function App() {
               )}
               {notice}
               <button className="primary">
-                {busy ? "正在确认…" : "确认" + labels[fn]}
+                {busy ? step || "正在确认…" : "确认" + labels[fn]}
               </button>
             </fieldset>
           </form>
